@@ -738,13 +738,16 @@
 
     let phoneLanguage = "";           // the language the phone's recognizer uses (chosen once)
 
-    // True when running inside the phone app (built with Cordova), not in a normal browser
-    function isCordovaApp() {
-        return typeof window.cordova !== "undefined";
+    // True only when running as an installed app on a real phone (Android or iOS).
+    // "cordova run browser" and Live Server must use the browser's own speech recognition.
+    function isPhoneApp() {
+        const platform = window.cordova && window.cordova.platformId;
+        return platform === "android" || platform === "ios";
     }
 
-    // The phone's speech plugin, or null when it isn't there (for example, in a PC browser)
+    // The phone's speech plugin, or null when this isn't a phone app
     function getVoicePlugin() {
+        if (!isPhoneApp()) return null;
         return (window.plugins && window.plugins.speechRecognition) || null;
     }
 
@@ -785,7 +788,7 @@
 
             if (plugin) {
                 startPluginVoice(plugin);
-            } else if (isCordovaApp()) {
+            } else if (isPhoneApp()) {
                 // Inside the phone app the browser's voice doesn't work, so say what's missing
                 finishListening(PLUGIN_MISSING_MESSAGE);
             } else {
