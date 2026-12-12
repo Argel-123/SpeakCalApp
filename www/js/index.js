@@ -1042,6 +1042,19 @@
         return "Couldn't access the microphone. Try again.";
     }
 
+    // Turns a browser speech error code into a message the user can act on
+    function browserErrorMessage(code) {
+        if (has(SPEECH_ERRORS, code)) return SPEECH_ERRORS[code];
+
+        if (code === "service-not-allowed") {
+            return "The browser refused its speech service (service-not-allowed). Check chrome://policy for speech settings, or try Microsoft Edge to compare.";
+        }
+        if (code === "language-not-supported") {
+            return "This browser can't recognize " + VOICE_LANGUAGE + ". Change VOICE_LANGUAGE in index.js.";
+        }
+        return "Voice recognition failed (" + (code || "unknown error") + "). Try again.";
+    }
+
     // The browser's recognizer keeps listening through short pauses by itself
     function runRecognizer(Recognition) {
         const recognizer = new Recognition();
@@ -1137,9 +1150,8 @@
         recognizer.onerror = function (event) {
             if (event.error === "aborted") return;
 
-            problem = has(SPEECH_ERRORS, event.error)
-                ? SPEECH_ERRORS[event.error]
-                : "Voice recognition failed. Try again.";
+            console.error("Speech error:", event.error);
+            problem = browserErrorMessage(event.error);
         };
 
         recognizer.onend = endSession;
