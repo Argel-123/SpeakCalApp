@@ -5,14 +5,20 @@
 
     const OPERATORS = "+-*/%";
     const DEFAULT_STATUS = "Tap the microphone to speak";
-    const VOICE_LANGUAGES = ["en-PH", "en-US"];   // on a phone, the first one the device supports is used
-    const BROWSER_LANGUAGE = "en-US";              // language for browser testing (Chrome, Edge)
-    const MAX_GUESSES = 5;                         // alternative guesses checked for each phrase
-    const MAX_ROUNDS = 4;                          // most phrases joined into one calculation on a phone
-    const ROUND_GAP_MS = 500;                      // short pause between phrases on a phone
-    const SILENCE_MS = 2000;                       // browser: stop listening after this much silence
-    const MAX_LISTEN_MS = 30000;                   // browser: never listen for longer than this
+    const VOICE_LANGUAGE = "en-US";   // you can try "en-PH" if it recognizes you better
+    const MAX_GUESSES = 5;            // alternative guesses checked for each phrase
+    const SILENCE_MS = 2000;          // stop listening after this much silence
+    const MAX_LISTEN_MS = 30000;      // never listen for longer than this
     const DIVIDE_BY_ZERO = "Cannot divide by zero";
+
+    // Phone (Cordova app) listening
+    const PHONE_LANGUAGES = ["en-PH", "en-US"];   // the first one the phone's recognizer supports is used
+    const MAX_ROUNDS = 4;                          // most phrases joined into one calculation
+    const ROUND_GAP_MS = 500;                      // short pause between phrases
+    const START_DELAY_MS = 400;                    // pause after the spoken answer, before the mic opens
+    const PLUGIN_MISSING_MESSAGE = "Voice plugin not found. Run: cordova plugin add cordova-plugin-speechrecognition, then rebuild and run the app on your phone.";
+    const NOT_AVAILABLE_MESSAGE = "Speech recognition isn't available on this phone. Install or update the Google app.";
+    const PERMISSION_MESSAGE = "Microphone permission is off. Allow it in your phone's settings, then tap the mic again.";
 
     // Spoken number words and their values
     const NUMBER_WORDS = {
@@ -47,7 +53,7 @@
         [/\b(divided|divide|divides) (by|buy|bye)\b/g, " / "],
         [/\b(divided|divide|divides|over|slash)\b/g, " / "],
         [/\b(multiplied|multiply|multiplies|times) (by|buy|bye)\b/g, " * "],
-        [/\b(multiplied with|multiplied|multiply|multiple|times|into|star|asterisk)\b/g, " * "],
+        [/\b(multiplied with|multiplied|multiply|times|into|star|asterisk)\b/g, " * "],
         [/\bx\b/g, " * "],
         [/\b(subtracted|subtract|subtracting|minus|take away)\b/g, " - "],
         [/\bnegative\b/g, " - "],
@@ -73,7 +79,7 @@
     let justCalculated = false;       // true right after "="
     let errorShown = false;
     let listening = false;
-    let stopActiveSession = null;     // ends the current listening session early
+    let stopActiveSession = null;     // ends the current browser listening session early
 
     let formulaEl, resultEl, micBtn, statusEl, historyList;
 
@@ -94,13 +100,8 @@
 
     function finishListening(message) {
         setListening(false);
+        stopActiveSession = null;
         if (message) setStatus(message);
-    }
-
-    function cleanGuesses(list) {
-        return (list || [])
-            .map(function (text) { return String(text).trim(); })
-            .filter(Boolean);
     }
 
     function prettify(text) {
@@ -464,7 +465,7 @@
 
         // "2 billion" -> "2000000000", "1.5 million" -> "1500000"
         text = text.replace(/(\d+(?:\.\d+)?)\s*(hundred|thousand|million|billion|trillion)s?\b/g,
-            function (match, number, scale) {
+            function (_, number, scale) {
                 return String(Number((parseFloat(number) * SCALE_VALUES[scale]).toFixed(6)));
             });
 
@@ -679,7 +680,7 @@
             const found = speechToExpression(spoken);
             if (!found) return;
 
-            const hasOperator = /[+\-*\/%()]/.test(found.replace(/^-/, ""));
+            const hasOperator = /[+\-*\/%]/.test(found.replace(/^-/, ""));
             if (!best || (hasOperator && !best.hasOperator)) {
                 best = { expression: found, heard: spoken, hasOperator: hasOperator };
             }
@@ -688,19 +689,10 @@
         return best;
     }
 
-    // True when the phrases heard so far are not a finished calculation yet
-    function needsMoreSpeech(sentences) {
-        if (!sentences.length) return false;
-
-        const best = pickCalculation(sentences);
-        if (!best) return endsIncomplete(sentences[0]);
-
-        // a lone number such as "twenty five" may still have "plus ten" to come
-        return !best.hasOperator;
-    }
-
     function handleSpokenGuesses(guesses) {
-        const heard = cleanGuesses(guesses);
+        const heard = (guesses || [])
+            .map(function (text) { return String(text).trim(); })
+            .filter(Boolean);
 
         if (!heard.length) {
             setStatus("No speech detected.");
@@ -744,7 +736,23 @@
 
     /* ---------- Voice: listening ---------- */
 
-    let pluginLanguage = "";   // the language the phone's recognizer uses (chosen once)
+    let phoneLanguage = "";           // the language the phone's recognizer uses (chosen once)
+
+    // True when running inside the phone app (built with Cordova), not in a normal browser
+    function isCordovaApp() {
+        return typeof window.cordova !== "undefined";
+    }
+
+    // The phone's speech plugin, or null when it isn't there (for example, in a PC browser)
+    function getVoicePlugin() {
+        return (window.plugins && window.plugins.speechRecognition) || null;
+    }
+
+    function cleanGuesses(list) {
+        return (list || [])
+            .map(function (text) { return String(text).trim(); })
+            .filter(Boolean);
+    }
 
     // Stops any spoken answer, so the microphone doesn't hear it
     function stopSpeaking() {
@@ -760,9 +768,9 @@
         }
     }
 
+    // Tapping the mic starts listening, or finishes early if it is already listening
     function startVoice() {
         if (listening) {
-            // tapping the mic while it's listening finishes the calculation early
             if (stopActiveSession) stopActiveSession();
             return;
         }
@@ -773,26 +781,27 @@
 
         // A short pause so the spoken answer has stopped before the microphone opens
         setTimeout(function () {
-            // On a phone, the Cordova plugin does the listening
-            const plugin = window.plugins && window.plugins.speechRecognition;
+            const plugin = getVoicePlugin();
 
             if (plugin) {
                 startPluginVoice(plugin);
+            } else if (isCordovaApp()) {
+                // Inside the phone app the browser's voice doesn't work, so say what's missing
+                finishListening(PLUGIN_MISSING_MESSAGE);
             } else {
-                // In a browser (Chrome, Edge), use the browser's speech recognition
                 startBrowserVoice();
             }
-        }, 300);
+        }, START_DELAY_MS);
     }
 
-    // Picks the first preferred language that the phone's speech recognizer supports
-    function chooseLanguage(plugin, done) {
-        if (pluginLanguage) {
+    // Picks the first phone language that the recognizer supports (chosen once)
+    function choosePhoneLanguage(plugin, done) {
+        if (phoneLanguage) {
             done();
             return;
         }
 
-        pluginLanguage = VOICE_LANGUAGES[VOICE_LANGUAGES.length - 1];   // default: the last entry
+        phoneLanguage = PHONE_LANGUAGES[PHONE_LANGUAGES.length - 1];   // default: the last entry
 
         if (typeof plugin.getSupportedLanguages !== "function") {
             done();
@@ -804,11 +813,11 @@
                 return String(tag).replace("_", "-").toLowerCase();
             });
 
-            const found = VOICE_LANGUAGES.find(function (tag) {
+            const found = PHONE_LANGUAGES.find(function (tag) {
                 return list.indexOf(tag.toLowerCase()) !== -1;
             });
 
-            if (found) pluginLanguage = found;
+            if (found) phoneLanguage = found;
             done();
         }, function () {
             done();
@@ -817,7 +826,8 @@
 
     // Turns the plugin's error text into a message the user can act on
     function pluginErrorMessage(error) {
-        const text = String(error && error.message ? error.message : error).toLowerCase();
+        const raw = error && error.message ? error.message : String(error);
+        const text = raw.toLowerCase();
 
         if (text.indexOf("no match") !== -1 || text.indexOf("understand") !== -1) {
             return "I didn't catch that. Speak clearly, a little closer to the phone, and try again.";
@@ -828,18 +838,23 @@
         if (text.indexOf("busy") !== -1) {
             return "Voice is busy. Wait a second and tap the mic again.";
         }
-        if (text.indexOf("network") !== -1 || text.indexOf("server") !== -1 || text.indexOf("timeout") !== -1) {
+        if (text.indexOf("network") !== -1 || text.indexOf("server") !== -1) {
             return "Speech service unavailable. Check your internet connection, or download the offline English voice pack in the Google app's voice settings.";
         }
         if (text.indexOf("permission") !== -1) {
-            return "Microphone permission is off. Allow it in your phone's settings.";
+            return PERMISSION_MESSAGE;
         }
+        if (text.indexOf("not available") !== -1 || text.indexOf("not supported") !== -1) {
+            return NOT_AVAILABLE_MESSAGE;
+        }
+        console.error("Voice error:", raw);
         return "Voice recognition failed. Try again.";
     }
 
     // Shows the result of a listening session, on the phone or in the browser
     function finishVoice(segments, problem) {
         setListening(false);
+        stopActiveSession = null;
 
         const sentences = joinSegments(segments);
         if (sentences.length) {
@@ -849,7 +864,19 @@
         }
     }
 
-    // On a phone: the recognizer stops at every pause, so listen again until the calculation is complete
+    // True when the phrases heard so far are not a finished calculation yet
+    function needsMoreSpeech(sentences) {
+        if (!sentences.length) return false;
+
+        const best = pickCalculation(sentences);
+        if (!best) return endsIncomplete(sentences[0]);
+
+        // a lone number such as "twenty five" may still have "plus ten" to come
+        return !best.hasOperator;
+    }
+
+    // On a phone: the recognizer stops at every pause, so listen again
+    // until the calculation is complete (or the user taps the mic to finish)
     function startPluginVoice(plugin) {
         const segments = [];          // each heard phrase, with its guesses
         let round = 0;
@@ -859,7 +886,6 @@
         function finish(problem) {
             if (finished) return;
             finished = true;
-            stopActiveSession = null;
             finishVoice(segments, problem);
         }
 
@@ -867,7 +893,7 @@
             if (finished) return;
 
             if (stopRequested) {
-                finish(segments.length ? "" : "Stopped.");
+                finish("");
                 return;
             }
 
@@ -890,21 +916,35 @@
                     if (keepListening) {
                         setTimeout(listenRound, ROUND_GAP_MS);
                     } else {
-                        finish();
+                        finish("");
                     }
                 },
                 function (error) {
-                    console.error(error);
+                    console.error("Speech error:", error);
                     // use the phrases already heard; otherwise explain the problem
                     finish(segments.length ? "" : pluginErrorMessage(error));
                 },
                 {
-                    language: pluginLanguage,
+                    language: phoneLanguage,
                     matches: MAX_GUESSES,
                     prompt: "Speak your calculation",
                     showPopup: false
                 }
             );
+        }
+
+        function askPermission() {
+            plugin.hasPermission(function (granted) {
+                if (granted) {
+                    listenRound();
+                } else {
+                    plugin.requestPermission(listenRound, function () {
+                        finish(PERMISSION_MESSAGE);
+                    });
+                }
+            }, function (error) {
+                finish(pluginErrorMessage(error));
+            });
         }
 
         // Tapping the mic again: stop the recognizer and use what was heard
@@ -924,27 +964,27 @@
         };
 
         setListening(true);
-        setStatus("Getting ready…");
+        setStatus("Checking voice…");
 
-        chooseLanguage(plugin, function () {
-            plugin.hasPermission(function (granted) {
-                if (granted) {
-                    listenRound();
+        choosePhoneLanguage(plugin, function () {
+            if (typeof plugin.isRecognitionAvailable !== "function") {
+                askPermission();
+                return;
+            }
+
+            plugin.isRecognitionAvailable(function (available) {
+                if (available) {
+                    askPermission();
                 } else {
-                    plugin.requestPermission(listenRound, function () {
-                        finish("Microphone permission is off. Allow it in your phone's settings.");
-                    });
+                    finish(NOT_AVAILABLE_MESSAGE);
                 }
             }, function (error) {
-                // The plugin can't run here (for example, a PC browser): use the browser's voice instead
-                console.warn("Speech plugin unavailable:", error);
-                finished = true;
-                stopActiveSession = null;
-                setListening(false);
-                startBrowserVoice();
+                finish(pluginErrorMessage(error));
             });
         });
     }
+
+    /* ---------- Browser voice (Chrome, Edge, or a phone browser) ---------- */
 
     function startBrowserVoice() {
         const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -960,7 +1000,10 @@
         // Ask for the microphone first, so a block shows a clear message
         askForMicrophone(
             function () {
-                runRecognizer(Recognition);
+                // a short pause lets the microphone be released before recognition takes it
+                setTimeout(function () {
+                    runRecognizer(Recognition);
+                }, 300);
             },
             function (error) {
                 finishListening(describeMicError(error));
@@ -988,7 +1031,7 @@
         const name = error && error.name;
 
         if (name === "NotAllowedError" || name === "SecurityError") {
-            return "Microphone is blocked. Allow it for this site (lock icon in the address bar) and in Windows settings.";
+            return "Microphone is blocked. Allow it for this site (lock icon in the address bar) and in your device settings.";
         }
         if (name === "NotFoundError") {
             return "No microphone was found. Check that one is connected.";
@@ -999,20 +1042,29 @@
         return "Couldn't access the microphone. Try again.";
     }
 
-    // In a browser: the recognizer keeps listening through short pauses by itself
+    // The browser's recognizer keeps listening through short pauses by itself
     function runRecognizer(Recognition) {
         const recognizer = new Recognition();
         const segments = [];          // each finished phrase, with its guesses
         let silenceTimer = null;
         let limitTimer = null;
         let stopping = false;
+        let ended = false;
         let extended = false;         // an unfinished sentence gets one extra wait
         let problem = "";             // an error to show if nothing was heard
 
-        recognizer.lang = BROWSER_LANGUAGE;
-        recognizer.continuous = true;
-        recognizer.interimResults = true;
+        recognizer.lang = VOICE_LANGUAGE;
+        recognizer.continuous = true;          // keep listening through short pauses
+        recognizer.interimResults = true;      // show words while the user is speaking
         recognizer.maxAlternatives = MAX_GUESSES;
+
+        function endSession() {
+            if (ended) return;
+            ended = true;
+            clearTimeout(silenceTimer);
+            clearTimeout(limitTimer);
+            finishVoice(segments, problem);
+        }
 
         function stop() {
             if (stopping) return;
@@ -1024,6 +1076,8 @@
             } catch (error) {
                 // already stopped
             }
+            // in case the browser never reports that it has ended
+            setTimeout(endSession, 2000);
         }
 
         function restartSilenceTimer() {
@@ -1035,8 +1089,12 @@
         function onSilence() {
             const sentences = joinSegments(segments);
 
-            // "one billion plus" is unfinished: wait a little longer for the rest
-            if (sentences.length && endsIncomplete(sentences[0]) && !extended) {
+            // "one billion plus" or a lone "twenty five" may have more coming: wait a little longer
+            const waitForMore = sentences.length &&
+                !extended &&
+                (endsIncomplete(sentences[0]) || needsMoreSpeech(sentences));
+
+            if (waitForMore) {
                 extended = true;
                 setStatus("Still listening… say the rest of the calculation.");
                 restartSilenceTimer();
@@ -1084,12 +1142,7 @@
                 : "Voice recognition failed. Try again.";
         };
 
-        recognizer.onend = function () {
-            clearTimeout(silenceTimer);
-            clearTimeout(limitTimer);
-            stopActiveSession = null;
-            finishVoice(segments, problem);
-        };
+        recognizer.onend = endSession;
 
         stopActiveSession = stop;
 
@@ -1102,6 +1155,7 @@
             finishListening("Voice recognition could not start. Try again.");
         }
     }
+
 
     /* ---------- Input handlers ---------- */
 
